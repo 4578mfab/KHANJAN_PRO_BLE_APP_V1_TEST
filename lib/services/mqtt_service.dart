@@ -171,7 +171,7 @@ class MqttService {
 
     _client = MqttServerClient.withPort(hostForClient, clientId, port);
     _client!.logging(on: false);
-    _client!.keepAlivePeriod = 60;
+    _client!.keepAlivePeriod = 30;
     _client!.autoReconnect = true;
     _client!.resubscribeOnAutoReconnect = true;
     _client!.secure = mode == 'tls';
