@@ -37,7 +37,6 @@ class MqttService {
     return '$scheme://$host/mqtt';
   }
 
-  /// آیا IP جعلی/خصوصی است؟ (مثل 10.10.34.x که اپراتورهای ایرانی برمی‌گردانند)
   bool _isBadIp(String ip) {
     final parts = ip.split('.');
     if (parts.length != 4) return true;
@@ -45,8 +44,7 @@ class MqttService {
     final a = int.tryParse(parts[0]) ?? 0;
     final b = int.tryParse(parts[1]) ?? 0;
 
-    // محدوده‌های خصوصی و جعلی رایج
-    if (a == 10) return true;                    // 10.x.x.x (شامل 10.10.34.x)
+    if (a == 10) return true;
     if (a == 172 && b >= 16 && b <= 31) return true;
     if (a == 192 && b == 168) return true;
     if (a == 127) return true;
@@ -69,13 +67,23 @@ class MqttService {
     return false;
   }
 
-  /// Resolve دامنه با یک سرویس DoH
-  Future<String?> _queryDoH(String domain, String dohUrl) async {
+  /// Resolve با DoH از طریق IP مستقیم (دیگر نیازی به DNS سیستم نیست)
+  Future<String?> _queryDoHByIp(String domain, String dohIp, String path) async {
     try {
-      final uri = Uri.parse('$dohUrl?name=$domain&type=A');
+      final uri = Uri.parse('https://$dohIp$path?name=$domain&type=A');
       final response = await http
-          .get(uri, headers: {'Accept': 'application/dns-json'})
-          .timeout(const Duration(seconds: 6));
+          .get(
+            uri,
+            headers: {
+              'Accept': 'application/dns-json',
+              'Host': dohIp == '1.1.1.1' || dohIp == '1.0.0.1'
+                  ? 'cloudflare-dns.com'
+                  : (dohIp == '8.8.8.8' || dohIp == '8.8.4.4'
+                      ? 'dns.google'
+                      : 'dns.quad9.net'),
+            },
+          )
+          .timeout(const Duration(seconds: 7));
 
       if (response.statusCode != 200) return null;
 
@@ -96,20 +104,22 @@ class MqttService {
     return null;
   }
 
-  /// Resolve دامنه با چند سرویس DoH (بدون استفاده از DNS سیستم)
   Future<String?> _resolveWithDoH(String domain) async {
-    // لیست سرویس‌های DoH عمومی (نیازی به ثبت‌نام نیست)
+    // همه با IP مستقیم — دیگر به DNS اپراتور وابسته نیستیم
     final providers = [
-      'https://cloudflare-dns.com/dns-query', // Cloudflare
-      'https://dns.google/resolve',           // Google
-      'https://dns.quad9.net/dns-query',      // Quad9
+      // Cloudflare
+      {'ip': '1.1.1.1', 'path': '/dns-query'},
+      {'ip': '1.0.0.1', 'path': '/dns-query'},
+      // Google
+      {'ip': '8.8.8.8', 'path': '/resolve'},
+      {'ip': '8.8.4.4', 'path': '/resolve'},
+      // Quad9
+      {'ip': '9.9.9.9', 'path': '/dns-query'},
     ];
 
-    for (final url in providers) {
-      final ip = await _queryDoH(domain, url);
-      if (ip != null) {
-        return ip;
-      }
+    for (final p in providers) {
+      final ip = await _queryDoHByIp(domain, p['ip']!, p['path']!);
+      if (ip != null) return ip;
     }
     return null;
   }
@@ -139,21 +149,18 @@ class MqttService {
 
     if (!useWs && mode == 'tls') {
       if (isAlreadyIp) {
-        // کاربر خودش IP وارد کرده
         if (_isBadIp(broker)) {
           throw Exception('آدرس IP وارد شده معتبر نیست');
         }
         hostForClient = broker;
         connectedViaIp = true;
       } else {
-        // دامنه است → فقط با DoH resolve کن (DNS سیستم را دور بزن)
         final resolvedIp = await _resolveWithDoH(broker);
 
         if (resolvedIp != null) {
           hostForClient = resolvedIp;
           connectedViaIp = true;
         } else {
-          // اگر DoH هم شکست خورد، خطا بده (دیگر به DNS سیستم اعتماد نکن)
           throw Exception(
             'نتوانست آدرس سرور را پیدا کند.\n'
             'لطفاً اتصال اینترنت را بررسی کنید یا موقتاً از IP مستقیم استفاده کنید.',
@@ -170,7 +177,6 @@ class MqttService {
     _client!.secure = mode == 'tls';
     _client!.connectTimeoutPeriod = 20000;
 
-    // وقتی با IP وصل می‌شویم، خطای hostname mismatch را فقط برای دامنه خودمان قبول کن
     if (connectedViaIp && mode == 'tls') {
       final expectedDomain =
           isAlreadyIp ? 'khanjanhome.duckdns.org' : broker;
